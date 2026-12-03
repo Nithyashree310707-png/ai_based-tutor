@@ -1,11 +1,12 @@
 import express from 'express';
+import { createRepoRouter } from './routes/repoRoutes.js';
 
 /**
  * Creates and configures the Express application without starting the HTTP listener.
  * Separating app creation from server startup allows automated tests to bind to an
  * ephemeral port cleanly.
  */
-export function createApp() {
+export function createApp({ importRepo } = {}) {
   const app = express();
 
   app.use(express.json());
@@ -18,6 +19,8 @@ export function createApp() {
       timestamp: new Date().toISOString(),
     });
   });
+
+  app.use('/api/repos', createRepoRouter({ importRepo }));
 
   // Consistent JSON 404 handler for any unmatched route.
   app.use((req, res) => {
@@ -40,15 +43,16 @@ export function createApp() {
 
     const statusCode = Number.isInteger(err.status) ? err.status : 500;
     const isServerError = statusCode >= 500;
+    const shouldExpose = Boolean(err.expose) || !isServerError;
 
-    if (isServerError) {
+    if (isServerError && !err.expose) {
       console.error('Unhandled server error:', err);
     }
 
     return res.status(statusCode).json({
       status: 'error',
       code: err.code || (isServerError ? 'INTERNAL_SERVER_ERROR' : 'BAD_REQUEST'),
-      message: isServerError ? 'An unexpected server error occurred.' : err.message,
+      message: shouldExpose ? err.message : 'An unexpected server error occurred.',
     });
   });
 
