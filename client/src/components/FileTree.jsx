@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { formatBytes } from '../utils/formatBytes.js';
 
 function sortNodes(nodes) {
   return [...nodes].sort((a, b) => {
@@ -48,16 +49,10 @@ function buildTree(entries) {
   return toSortedArray(root);
 }
 
-function formatBytes(bytes) {
-  if (bytes == null) return '';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function TreeNode({ node, depth, expandedPaths, onToggleFolder }) {
+function TreeNode({ node, depth, expandedPaths, selectedPath, onToggleFolder, onSelectFile }) {
   const isFolder = node.type === 'tree';
   const isExpanded = expandedPaths.has(node.path);
+  const isSelected = !isFolder && node.path === selectedPath;
 
   return (
     <li>
@@ -72,13 +67,19 @@ function TreeNode({ node, depth, expandedPaths, onToggleFolder }) {
           <span className="font-medium text-indigo-300">{node.name}/</span>
         </button>
       ) : (
-        <div
+        <button
+          type="button"
+          onClick={() => onSelectFile(node.path)}
           style={{ paddingLeft: `${depth * 14 + 24}px` }}
-          className="flex items-center justify-between gap-2 rounded-md py-1 pr-2 text-sm text-slate-300"
+          className={`flex w-full items-center justify-between gap-2 rounded-md py-1 pr-2 text-left text-sm transition ${
+            isSelected
+              ? 'bg-indigo-600/25 text-indigo-200 ring-1 ring-indigo-500/50'
+              : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
+          }`}
         >
           <span className="truncate font-mono text-xs">{node.name}</span>
           <span className="shrink-0 text-[11px] text-slate-500">{formatBytes(node.size)}</span>
-        </div>
+        </button>
       )}
 
       {isFolder && isExpanded && node.children.length > 0 && (
@@ -89,7 +90,9 @@ function TreeNode({ node, depth, expandedPaths, onToggleFolder }) {
               node={child}
               depth={depth + 1}
               expandedPaths={expandedPaths}
+              selectedPath={selectedPath}
               onToggleFolder={onToggleFolder}
+              onSelectFile={onSelectFile}
             />
           ))}
         </ul>
@@ -98,14 +101,23 @@ function TreeNode({ node, depth, expandedPaths, onToggleFolder }) {
   );
 }
 
-function FileTree({ entries, truncated }) {
+function FileTree({ entries, truncated, selectedPath, onSelectFile }) {
   const nodes = useMemo(() => buildTree(entries), [entries]);
   const [expandedPaths, setExpandedPaths] = useState(() => new Set());
+  const [searchQuery, setSearchQuery] = useState('');
 
-  const fileCount = useMemo(
-    () => entries.filter((entry) => entry.type === 'blob').length,
+  const fileEntries = useMemo(
+    () => entries.filter((entry) => entry.type === 'blob'),
     [entries]
   );
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredFiles = useMemo(() => {
+    if (!normalizedQuery) return [];
+    return fileEntries
+      .filter((entry) => entry.path.toLowerCase().includes(normalizedQuery))
+      .slice(0, 100);
+  }, [fileEntries, normalizedQuery]);
 
   function toggleFolder(path) {
     setExpandedPaths((prev) => {
@@ -124,9 +136,20 @@ function FileTree({ entries, truncated }) {
       <header className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
         <h2 className="text-sm font-semibold text-white">File Structure</h2>
         <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-xs text-slate-300">
-          {fileCount} {fileCount === 1 ? 'file' : 'files'}
+          {fileEntries.length} {fileEntries.length === 1 ? 'file' : 'files'}
         </span>
       </header>
+
+      <div className="border-b border-slate-800/80 px-3 py-2.5">
+        <input
+          type="search"
+          value={searchQuery}
+          onChange={(event) => setSearchQuery(event.target.value)}
+          placeholder="Filter files by path..."
+          aria-label="Filter files by path"
+          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+        />
+      </div>
 
       {truncated && (
         <div className="border-b border-amber-500/30 bg-amber-500/10 px-5 py-2 text-xs text-amber-300">
@@ -134,8 +157,38 @@ function FileTree({ entries, truncated }) {
         </div>
       )}
 
-      <div className="max-h-[540px] overflow-y-auto p-3">
-        {nodes.length === 0 ? (
+      <div className="max-h-[520px] overflow-y-auto p-3">
+        {normalizedQuery ? (
+          filteredFiles.length === 0 ? (
+            <p className="px-2 py-4 text-xs text-slate-400">
+              No files match &ldquo;{searchQuery.trim()}&rdquo;.
+            </p>
+          ) : (
+            <ul className="space-y-0.5">
+              {filteredFiles.map((entry) => {
+                const isSelected = entry.path === selectedPath;
+                return (
+                  <li key={entry.path}>
+                    <button
+                      type="button"
+                      onClick={() => onSelectFile(entry.path)}
+                      className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left transition ${
+                        isSelected
+                          ? 'bg-indigo-600/25 text-indigo-200 ring-1 ring-indigo-500/50'
+                          : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
+                      }`}
+                    >
+                      <span className="truncate font-mono text-xs">{entry.path}</span>
+                      <span className="shrink-0 text-[11px] text-slate-500">
+                        {formatBytes(entry.size)}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )
+        ) : nodes.length === 0 ? (
           <p className="px-2 py-4 text-sm text-slate-400">No files found in this repository.</p>
         ) : (
           <ul className="space-y-0.5">
@@ -145,7 +198,9 @@ function FileTree({ entries, truncated }) {
                 node={node}
                 depth={0}
                 expandedPaths={expandedPaths}
+                selectedPath={selectedPath}
                 onToggleFolder={toggleFolder}
+                onSelectFile={onSelectFile}
               />
             ))}
           </ul>
