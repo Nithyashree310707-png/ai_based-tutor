@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
+import { importRepository } from './api/repoApi.js';
+import RepoImportForm from './components/RepoImportForm.jsx';
+import FileTree from './components/FileTree.jsx';
+import ReadmeViewer from './components/ReadmeViewer.jsx';
 
 const STATUS = {
   LOADING: 'loading',
@@ -8,12 +12,15 @@ const STATUS = {
 
 function App() {
   const [connectionState, setConnectionState] = useState(STATUS.LOADING);
-  const [healthInfo, setHealthInfo] = useState(null);
-  const [errorMessage, setErrorMessage] = useState('');
+  const [healthError, setHealthError] = useState('');
+
+  const [repoData, setRepoData] = useState(null);
+  const [isImporting, setIsImporting] = useState(false);
+  const [importError, setImportError] = useState('');
 
   const checkBackendHealth = useCallback(async (signal) => {
     setConnectionState(STATUS.LOADING);
-    setErrorMessage('');
+    setHealthError('');
 
     try {
       const response = await fetch('/api/health', { signal });
@@ -24,14 +31,12 @@ function App() {
         throw new Error(message);
       }
 
-      setHealthInfo(data);
       setConnectionState(STATUS.CONNECTED);
     } catch (err) {
       if (err.name === 'AbortError') {
         return;
       }
-      setHealthInfo(null);
-      setErrorMessage(err.message || 'Unable to reach the Express backend.');
+      setHealthError(err.message || 'Unable to reach the Express backend.');
       setConnectionState(STATUS.DISCONNECTED);
     }
   }, []);
@@ -43,23 +48,32 @@ function App() {
     return () => controller.abort();
   }, [checkBackendHealth]);
 
+  async function handleImport(url) {
+    setIsImporting(true);
+    setImportError('');
+
+    try {
+      const data = await importRepository(url);
+      setRepoData(data);
+    } catch (err) {
+      setImportError(err.message || 'Could not import repository.');
+    } finally {
+      setIsImporting(false);
+    }
+  }
+
   return (
-    <main className="min-h-screen flex items-center justify-center p-6">
-      <section className="w-full max-w-xl rounded-2xl border border-slate-800 bg-slate-900/80 p-8 shadow-xl">
-        <header className="mb-6">
-          <p className="text-xs font-semibold uppercase tracking-widest text-indigo-400">
-            Milestone 1 · Full-Stack Setup
-          </p>
-          <h1 className="mt-1 text-3xl font-bold tracking-tight text-white">CodeSage</h1>
-          <p className="mt-2 text-sm text-slate-300">
-            AI-powered Socratic tutor for learning unfamiliar GitHub repositories.
-          </p>
-        </header>
+    <div className="min-h-screen bg-slate-950 text-slate-100">
+      <header className="border-b border-slate-800 bg-slate-900/70">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 py-4">
+          <div>
+            <h1 className="text-xl font-bold tracking-tight text-white">CodeSage</h1>
+            <p className="text-xs text-slate-400">
+              AI-powered Socratic tutor for exploring unfamiliar GitHub repositories
+            </p>
+          </div>
 
-        <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-5">
-          <div className="flex items-center justify-between gap-4">
-            <span className="text-sm font-medium text-slate-300">API Connection</span>
-
+          <div className="flex items-center gap-3">
             {connectionState === STATUS.LOADING && (
               <span className="inline-flex items-center gap-2 rounded-full bg-amber-500/15 px-3 py-1 text-xs font-semibold text-amber-300">
                 <span className="h-2 w-2 animate-pulse rounded-full bg-amber-400" />
@@ -75,62 +89,91 @@ function App() {
             )}
 
             {connectionState === STATUS.DISCONNECTED && (
-              <span className="inline-flex items-center gap-2 rounded-full bg-rose-500/15 px-3 py-1 text-xs font-semibold text-rose-300">
+              <span
+                title={healthError}
+                className="inline-flex items-center gap-2 rounded-full bg-rose-500/15 px-3 py-1 text-xs font-semibold text-rose-300"
+              >
                 <span className="h-2 w-2 rounded-full bg-rose-400" />
                 Backend Disconnected
               </span>
             )}
+
+            <button
+              type="button"
+              onClick={() => checkBackendHealth()}
+              disabled={connectionState === STATUS.LOADING}
+              className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Re-check
+            </button>
           </div>
+        </div>
+      </header>
 
-          {connectionState === STATUS.LOADING && (
-            <p className="mt-3 text-sm text-slate-400">
-              Checking <code className="text-slate-200">/api/health</code> via the Vite dev proxy...
-            </p>
-          )}
+      <main className="mx-auto max-w-6xl space-y-6 px-6 py-6">
+        <RepoImportForm
+          onImport={handleImport}
+          isLoading={isImporting}
+          error={importError}
+        />
 
-          {connectionState === STATUS.CONNECTED && healthInfo && (
-            <dl className="mt-4 space-y-1.5 text-xs text-slate-300">
-              <div className="flex justify-between">
-                <dt className="text-slate-400">Service</dt>
-                <dd className="font-mono text-emerald-300">{healthInfo.service}</dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="text-slate-400">Status</dt>
-                <dd className="font-mono text-emerald-300">{healthInfo.status}</dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="text-slate-400">Server Time</dt>
-                <dd className="font-mono text-slate-200">{healthInfo.timestamp}</dd>
-              </div>
-            </dl>
-          )}
+        {repoData ? (
+          <>
+            <section className="rounded-2xl border border-slate-800 bg-slate-900/60 px-6 py-4">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <a
+                    href={repoData.repo.htmlUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-lg font-semibold text-indigo-400 hover:underline"
+                  >
+                    {repoData.repo.fullName}
+                  </a>
+                  {repoData.repo.description && (
+                    <p className="mt-1 text-sm text-slate-300">{repoData.repo.description}</p>
+                  )}
+                </div>
 
-          {connectionState === STATUS.DISCONNECTED && (
-            <div className="mt-3 text-sm text-rose-300">
-              <p>Could not connect to the Express server through the Vite proxy.</p>
-              {errorMessage && (
-                <p className="mt-1 font-mono text-xs text-rose-400">Details: {errorMessage}</p>
-              )}
-              <p className="mt-2 text-xs text-slate-400">
-                Make sure the backend is running (<code className="text-slate-200">npm run dev</code> in{' '}
-                <code className="text-slate-200">server/</code>).
-              </p>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
+                  <span className="rounded-md bg-slate-800 px-2.5 py-1">
+                    Branch: <code className="text-indigo-300">{repoData.repo.defaultBranch}</code>
+                  </span>
+                  {repoData.repo.language && (
+                    <span className="rounded-md bg-slate-800 px-2.5 py-1">
+                      {repoData.repo.language}
+                    </span>
+                  )}
+                  <span className="rounded-md bg-slate-800 px-2.5 py-1">
+                    ★ {repoData.repo.stars.toLocaleString()}
+                  </span>
+                </div>
+              </div>
+            </section>
+
+            <div className="grid gap-6 lg:grid-cols-12">
+              <div className="lg:col-span-5">
+                <FileTree
+                  key={repoData.repo.fullName}
+                  entries={repoData.tree}
+                  truncated={repoData.treeTruncated}
+                />
+              </div>
+              <div className="lg:col-span-7">
+                <ReadmeViewer readme={repoData.readme} />
+              </div>
             </div>
-          )}
-        </div>
-
-        <div className="mt-6 flex items-center justify-end">
-          <button
-            type="button"
-            onClick={() => checkBackendHealth()}
-            disabled={connectionState === STATUS.LOADING}
-            className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {connectionState === STATUS.LOADING ? 'Checking...' : 'Re-check Connection'}
-          </button>
-        </div>
-      </section>
-    </main>
+          </>
+        ) : (
+          <section className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/30 p-10 text-center">
+            <h2 className="text-base font-medium text-slate-200">No repository imported yet</h2>
+            <p className="mt-1 text-sm text-slate-400">
+              Enter a public GitHub URL above to inspect its folder structure and README.
+            </p>
+          </section>
+        )}
+      </main>
+    </div>
   );
 }
 
