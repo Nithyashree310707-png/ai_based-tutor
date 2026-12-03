@@ -1,4 +1,9 @@
 import { createHttpError } from '../utils/httpError.js';
+import {
+  MAX_FILE_SIZE_BYTES,
+  containsNullByte,
+  isLikelyBinaryExtension,
+} from '../utils/fileFilter.js';
 
 const GITHUB_API_BASE = 'https://api.github.com';
 
@@ -50,13 +55,7 @@ function isRateLimitResponse(response, message) {
   return false;
 }
 
-async function fetchGitHubJson(url, { fetchFn, headers, notFoundError }) {
-  const response = await fetchGitHub(url, fetchFn, headers);
-
-  if (response.ok) {
-    return response.json();
-  }
-
+async function throwGitHubApiError(response, notFoundError) {
   const apiMessage = await parseErrorMessage(response);
 
   if (response.status === 404 && notFoundError) {
@@ -78,6 +77,16 @@ async function fetchGitHubJson(url, { fetchFn, headers, notFoundError }) {
   );
 }
 
+async function fetchGitHubJson(url, { fetchFn, headers, notFoundError }) {
+  const response = await fetchGitHub(url, fetchFn, headers);
+
+  if (response.ok) {
+    return response.json();
+  }
+
+  await throwGitHubApiError(response, notFoundError);
+}
+
 async function fetchReadme(owner, repo, { fetchFn, headers }) {
   const url = `${GITHUB_API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/readme`;
   const response = await fetchGitHub(url, fetchFn, headers);
@@ -88,19 +97,7 @@ async function fetchReadme(owner, repo, { fetchFn, headers }) {
   }
 
   if (!response.ok) {
-    const apiMessage = await parseErrorMessage(response);
-    if (isRateLimitResponse(response, apiMessage)) {
-      throw createHttpError(
-        429,
-        'GITHUB_RATE_LIMIT',
-        'GitHub API rate limit exceeded. Wait a few minutes or add GITHUB_TOKEN to server/.env.'
-      );
-    }
-    throw createHttpError(
-      502,
-      'GITHUB_API_ERROR',
-      apiMessage ? `GitHub API error: ${apiMessage}` : `GitHub API returned HTTP ${response.status}.`
-    );
+    await throwGitHubApiError(response);
   }
 
   const data = await response.json();
@@ -127,19 +124,7 @@ async function fetchTree(owner, repo, branch, { fetchFn, headers }) {
   }
 
   if (!response.ok) {
-    const apiMessage = await parseErrorMessage(response);
-    if (isRateLimitResponse(response, apiMessage)) {
-      throw createHttpError(
-        429,
-        'GITHUB_RATE_LIMIT',
-        'GitHub API rate limit exceeded. Wait a few minutes or add GITHUB_TOKEN to server/.env.'
-      );
-    }
-    throw createHttpError(
-      502,
-      'GITHUB_API_ERROR',
-      apiMessage ? `GitHub API error: ${apiMessage}` : `GitHub API returned HTTP ${response.status}.`
-    );
+    await throwGitHubApiError(response);
   }
 
   const data = await response.json();
@@ -209,5 +194,95 @@ export async function importGitHubRepo(
     tree: treeResult.entries,
     treeTruncated: treeResult.truncated,
     readme,
+  };
+}
+
+/**
+ * Fetches a single file's content from GitHub while guarding against directories,
+ * binary files, and oversized files.
+ */
+export async function fetchGitHubFile(
+  owner,
+  repo,
+  filePath,
+  { ref, fetchFn = fetch, token = process.env.GITHUB_TOKEN } = {}
+) {
+  const headers = buildGitHubHeaders(token);
+  const encodedPath = filePath.split('/').map(encodeURIComponent).join('/');
+  const refQuery = ref ? `?ref=${encodeURIComponent(ref)}` : '';
+  const url = `${GITHUB_API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}${refQuery}`;
+
+  const data = await fetchGitHubJson(url, {
+    fetchFn,
+    headers,
+    notFoundError: createHttpError(
+      404,
+      'FILE_NOT_FOUND',
+      `File "${filePath}" was not found in "${owner}/${repo}".`
+    ),
+  });
+
+  if (Array.isArray(data) || data.type === 'dir') {
+    throw createHttpError(400, 'PATH_IS_DIRECTORY', 'Selected path is a directory, not a file.');
+  }
+
+  const resolvedPath = data.path || filePath;
+  const name = data.name || resolvedPath.split('/').pop() || resolvedPath;
+  const size = data.size ?? 0;
+
+  if (isLikelyBinaryExtension(resolvedPath)) {
+    return {
+      path: resolvedPath,
+      name,
+      size,
+      isBinary: true,
+      tooLarge: false,
+      content: '',
+    };
+  }
+
+  if (size > MAX_FILE_SIZE_BYTES) {
+    return {
+      path: resolvedPath,
+      name,
+      size,
+      isBinary: false,
+      tooLarge: true,
+      maxBytes: MAX_FILE_SIZE_BYTES,
+      content: '',
+    };
+  }
+
+  if (typeof data.content !== 'string' || data.encoding !== 'base64') {
+    return {
+      path: resolvedPath,
+      name,
+      size,
+      isBinary: false,
+      tooLarge: true,
+      maxBytes: MAX_FILE_SIZE_BYTES,
+      content: '',
+    };
+  }
+
+  const buffer = Buffer.from(data.content, 'base64');
+  if (containsNullByte(buffer)) {
+    return {
+      path: resolvedPath,
+      name,
+      size: size || buffer.length,
+      isBinary: true,
+      tooLarge: false,
+      content: '',
+    };
+  }
+
+  return {
+    path: resolvedPath,
+    name,
+    size,
+    isBinary: false,
+    tooLarge: false,
+    content: buffer.toString('utf8'),
   };
 }

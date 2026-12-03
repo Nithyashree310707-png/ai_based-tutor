@@ -1,16 +1,16 @@
 function ReadmeViewer({ readme }) {
   return (
-    <section className="flex flex-col rounded-2xl border border-slate-800 bg-slate-900/80 shadow-lg">
-      <header className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
-        <h2 className="text-sm font-semibold text-white">
+    <div className="flex flex-col">
+      <div className="flex items-center justify-between border-b border-slate-800 bg-slate-950/50 px-5 py-2.5">
+        <span className="font-mono text-xs text-indigo-300">
           {readme?.found ? readme.name : 'README'}
-        </h2>
+        </span>
         {readme?.found && (
           <span className="font-mono text-xs text-slate-400">{readme.path}</span>
         )}
-      </header>
+      </div>
 
-      <div className="max-h-[540px] overflow-y-auto p-5">
+      <div className="max-h-[520px] overflow-y-auto p-5">
         {readme?.found ? (
           <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-slate-200">
             {readme.content}
@@ -21,7 +21,7 @@ function ReadmeViewer({ readme }) {
           </p>
         )}
       </div>
-    </section>
+    </div>
   );
 }
 

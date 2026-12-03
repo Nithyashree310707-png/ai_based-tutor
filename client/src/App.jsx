@@ -1,13 +1,19 @@
-import { useCallback, useEffect, useState } from 'react';
-import { importRepository } from './api/repoApi.js';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { fetchRepoFile, importRepository } from './api/repoApi.js';
 import RepoImportForm from './components/RepoImportForm.jsx';
 import FileTree from './components/FileTree.jsx';
 import ReadmeViewer from './components/ReadmeViewer.jsx';
+import CodeViewer from './components/CodeViewer.jsx';
 
 const STATUS = {
   LOADING: 'loading',
   CONNECTED: 'connected',
   DISCONNECTED: 'disconnected',
+};
+
+const TABS = {
+  README: 'readme',
+  CODE: 'code',
 };
 
 function App() {
@@ -17,6 +23,13 @@ function App() {
   const [repoData, setRepoData] = useState(null);
   const [isImporting, setIsImporting] = useState(false);
   const [importError, setImportError] = useState('');
+
+  const [activeTab, setActiveTab] = useState(TABS.README);
+  const [selectedPath, setSelectedPath] = useState('');
+  const [fileData, setFileData] = useState(null);
+  const [isLoadingFile, setIsLoadingFile] = useState(false);
+  const [fileError, setFileError] = useState('');
+  const fileAbortRef = useRef(null);
 
   const checkBackendHealth = useCallback(async (signal) => {
     setConnectionState(STATUS.LOADING);
@@ -45,20 +58,67 @@ function App() {
     const controller = new AbortController();
     checkBackendHealth(controller.signal);
 
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      fileAbortRef.current?.abort();
+    };
   }, [checkBackendHealth]);
 
   async function handleImport(url) {
+    fileAbortRef.current?.abort();
     setIsImporting(true);
     setImportError('');
 
     try {
       const data = await importRepository(url);
       setRepoData(data);
+      setSelectedPath('');
+      setFileData(null);
+      setFileError('');
+      setIsLoadingFile(false);
+      setActiveTab(TABS.README);
     } catch (err) {
       setImportError(err.message || 'Could not import repository.');
     } finally {
       setIsImporting(false);
+    }
+  }
+
+  async function handleSelectFile(path) {
+    if (!repoData?.repo) {
+      return;
+    }
+
+    fileAbortRef.current?.abort();
+    const controller = new AbortController();
+    fileAbortRef.current = controller;
+
+    setSelectedPath(path);
+    setActiveTab(TABS.CODE);
+    setIsLoadingFile(true);
+    setFileError('');
+
+    try {
+      const file = await fetchRepoFile(
+        {
+          owner: repoData.repo.owner,
+          repo: repoData.repo.name,
+          path,
+          ref: repoData.repo.defaultBranch,
+        },
+        controller.signal
+      );
+      setFileData(file);
+    } catch (err) {
+      if (err.name === 'AbortError') {
+        return;
+      }
+      setFileData(null);
+      setFileError(err.message || 'Could not load file contents.');
+    } finally {
+      if (!controller.signal.aborted) {
+        setIsLoadingFile(false);
+      }
     }
   }
 
@@ -157,10 +217,54 @@ function App() {
                   key={repoData.repo.fullName}
                   entries={repoData.tree}
                   truncated={repoData.treeTruncated}
+                  selectedPath={selectedPath}
+                  onSelectFile={handleSelectFile}
                 />
               </div>
+
               <div className="lg:col-span-7">
-                <ReadmeViewer readme={repoData.readme} />
+                <section className="flex flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/80 shadow-lg">
+                  <div className="flex items-center gap-2 border-b border-slate-800 px-4 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab(TABS.README)}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                        activeTab === TABS.README
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      README
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab(TABS.CODE)}
+                      className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                        activeTab === TABS.CODE
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      <span>Code Viewer</span>
+                      {selectedPath && (
+                        <span className="max-w-[180px] truncate rounded bg-slate-950/60 px-1.5 py-0.5 font-mono text-[11px] font-normal text-indigo-200">
+                          {selectedPath.split('/').pop()}
+                        </span>
+                      )}
+                    </button>
+                  </div>
+
+                  {activeTab === TABS.README ? (
+                    <ReadmeViewer readme={repoData.readme} />
+                  ) : (
+                    <CodeViewer
+                      file={fileData}
+                      isLoading={isLoadingFile}
+                      error={fileError}
+                      selectedPath={selectedPath}
+                    />
+                  )}
+                </section>
               </div>
             </div>
           </>
@@ -168,7 +272,7 @@ function App() {
           <section className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/30 p-10 text-center">
             <h2 className="text-base font-medium text-slate-200">No repository imported yet</h2>
             <p className="mt-1 text-sm text-slate-400">
-              Enter a public GitHub URL above to inspect its folder structure and README.
+              Enter a public GitHub URL above to browse its folder structure, README, and source code.
             </p>
           </section>
         )}

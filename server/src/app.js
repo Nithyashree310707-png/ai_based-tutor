@@ -6,7 +6,7 @@ import { createRepoRouter } from './routes/repoRoutes.js';
  * Separating app creation from server startup allows automated tests to bind to an
  * ephemeral port cleanly.
  */
-export function createApp({ importRepo } = {}) {
+export function createApp({ importRepo, fetchFile } = {}) {
   const app = express();
 
   app.use(express.json());
@@ -20,7 +20,7 @@ export function createApp({ importRepo } = {}) {
     });
   });
 
-  app.use('/api/repos', createRepoRouter({ importRepo }));
+  app.use('/api/repos', createRepoRouter({ importRepo, fetchFile }));
 
   // Consistent JSON 404 handler for any unmatched route.
   app.use((req, res) => {
