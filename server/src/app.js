@@ -1,12 +1,13 @@
 import express from 'express';
 import { createRepoRouter } from './routes/repoRoutes.js';
+import { createAiRouter } from './routes/aiRoutes.js';
 
 /**
  * Creates and configures the Express application without starting the HTTP listener.
  * Separating app creation from server startup allows automated tests to bind to an
  * ephemeral port cleanly.
  */
-export function createApp({ importRepo, fetchFile } = {}) {
+export function createApp({ importRepo, fetchFile, createOverview } = {}) {
   const app = express();
 
   app.use(express.json());
@@ -21,6 +22,7 @@ export function createApp({ importRepo, fetchFile } = {}) {
   });
 
   app.use('/api/repos', createRepoRouter({ importRepo, fetchFile }));
+  app.use('/api/ai', createAiRouter({ createOverview }));
 
   // Consistent JSON 404 handler for any unmatched route.
   app.use((req, res) => {

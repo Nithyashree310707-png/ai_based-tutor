@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchRepoFile, importRepository } from './api/repoApi.js';
+import { generateProjectOverview } from './api/aiApi.js';
 import RepoImportForm from './components/RepoImportForm.jsx';
 import FileTree from './components/FileTree.jsx';
 import ReadmeViewer from './components/ReadmeViewer.jsx';
 import CodeViewer from './components/CodeViewer.jsx';
+import ProjectOverview from './components/ProjectOverview.jsx';
 
 const STATUS = {
   LOADING: 'loading',
@@ -13,6 +15,7 @@ const STATUS = {
 
 const TABS = {
   README: 'readme',
+  OVERVIEW: 'overview',
   CODE: 'code',
 };
 
@@ -30,6 +33,11 @@ function App() {
   const [isLoadingFile, setIsLoadingFile] = useState(false);
   const [fileError, setFileError] = useState('');
   const fileAbortRef = useRef(null);
+
+  const [overviewData, setOverviewData] = useState(null);
+  const [isGeneratingOverview, setIsGeneratingOverview] = useState(false);
+  const [overviewError, setOverviewError] = useState('');
+  const overviewAbortRef = useRef(null);
 
   const checkBackendHealth = useCallback(async (signal) => {
     setConnectionState(STATUS.LOADING);
@@ -61,11 +69,13 @@ function App() {
     return () => {
       controller.abort();
       fileAbortRef.current?.abort();
+      overviewAbortRef.current?.abort();
     };
   }, [checkBackendHealth]);
 
   async function handleImport(url) {
     fileAbortRef.current?.abort();
+    overviewAbortRef.current?.abort();
     setIsImporting(true);
     setImportError('');
 
@@ -76,11 +86,48 @@ function App() {
       setFileData(null);
       setFileError('');
       setIsLoadingFile(false);
+      setOverviewData(null);
+      setOverviewError('');
+      setIsGeneratingOverview(false);
       setActiveTab(TABS.README);
     } catch (err) {
       setImportError(err.message || 'Could not import repository.');
     } finally {
       setIsImporting(false);
+    }
+  }
+
+  async function handleGenerateOverview() {
+    if (!repoData?.repo) {
+      return;
+    }
+
+    overviewAbortRef.current?.abort();
+    const controller = new AbortController();
+    overviewAbortRef.current = controller;
+
+    setIsGeneratingOverview(true);
+    setOverviewError('');
+
+    try {
+      const overview = await generateProjectOverview(
+        {
+          repo: repoData.repo,
+          tree: repoData.tree,
+          readme: repoData.readme,
+        },
+        controller.signal
+      );
+      setOverviewData(overview);
+    } catch (err) {
+      if (err.name === 'AbortError') {
+        return;
+      }
+      setOverviewError(err.message || 'Could not generate project overview.');
+    } finally {
+      if (!controller.signal.aborted) {
+        setIsGeneratingOverview(false);
+      }
     }
   }
 
@@ -238,6 +285,17 @@ function App() {
                     </button>
                     <button
                       type="button"
+                      onClick={() => setActiveTab(TABS.OVERVIEW)}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                        activeTab === TABS.OVERVIEW
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      Overview
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setActiveTab(TABS.CODE)}
                       className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                         activeTab === TABS.CODE
@@ -254,9 +312,19 @@ function App() {
                     </button>
                   </div>
 
-                  {activeTab === TABS.README ? (
-                    <ReadmeViewer readme={repoData.readme} />
-                  ) : (
+                  {activeTab === TABS.README && <ReadmeViewer readme={repoData.readme} />}
+
+                  {activeTab === TABS.OVERVIEW && (
+                    <ProjectOverview
+                      overview={overviewData}
+                      isLoading={isGeneratingOverview}
+                      error={overviewError}
+                      onGenerate={handleGenerateOverview}
+                      onSelectFile={handleSelectFile}
+                    />
+                  )}
+
+                  {activeTab === TABS.CODE && (
                     <CodeViewer
                       file={fileData}
                       isLoading={isLoadingFile}
