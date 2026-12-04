@@ -123,3 +123,56 @@ test('generateTutorReply calls generateJson with contents and returns normalized
   assert.equal(reply.question, 'What does line 1 log?');
   assert.equal(reply.citations[0].path, 'index.js');
 });
+
+test('POST /api/tutor rejects invalid hintLevel when mode is hint', async () => {
+  const app = createApp();
+  await withServer(app, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/tutor`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        repo: { owner: 'octo', name: 'demo' },
+        treePaths: ['index.js'],
+        mode: 'hint',
+        hintLevel: 4,
+      }),
+    });
+    assert.equal(res.status, 400);
+    const body = await res.json();
+    assert.equal(body.code, 'INVALID_TUTOR_INPUT');
+  });
+});
+
+test('buildTutorContents builds distinct hint prompts and level 1 excludes explanation instruction', () => {
+  const base = {
+    repo: { owner: 'octo', name: 'demo' },
+    treePaths: ['index.js'],
+    history: [{ role: 'tutor', text: 'What does line 1 do?' }],
+    mode: 'hint',
+  };
+  const l1 = buildTutorContents({ ...base, hintLevel: 1 });
+  const l3 = buildTutorContents({ ...base, hintLevel: 3 });
+  const l1Text = l1[l1.length - 1].parts[0].text;
+  const l3Text = l3[l3.length - 1].parts[0].text;
+
+  assert.ok(l1Text.includes('HINT LEVEL 1 (NUDGE)'));
+  assert.ok(!l1Text.includes('POINTED EXPLANATION'));
+  assert.ok(l3Text.includes('HINT LEVEL 3 (POINTED EXPLANATION)'));
+});
+
+test('normalizeTutorReply normalizes bad/missing evaluation verdict to not_an_answer', () => {
+  const normalized = normalizeTutorReply(
+    {
+      message: 'Good try.',
+      question: 'What next?',
+      citations: [],
+      concepts: [],
+      evaluation: { verdict: 'unknown_verdict', misconceptions: ['  bad assumption  ', 123], explanation: '  Because X  ' },
+    },
+    { treePaths: ['index.js'] }
+  );
+
+  assert.equal(normalized.evaluation.verdict, 'not_an_answer');
+  assert.deepEqual(normalized.evaluation.misconceptions, ['bad assumption']);
+  assert.equal(normalized.evaluation.explanation, 'Because X');
+});

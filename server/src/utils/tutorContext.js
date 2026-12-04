@@ -67,6 +67,12 @@ export function buildTutorContextBlock({
   return parts.join('\n\n');
 }
 
+export const HINT_DIRECTIVES = {
+  1: 'HINT LEVEL 1 (NUDGE): Give only a gentle pointer on where or what to look at (a file or line region) for your last open question. Do NOT reveal the answer.',
+  2: 'HINT LEVEL 2 (CLUE): Give a concrete clue narrowing the concept (which function, variable, or control flow to trace) for your last open question. Still do NOT give the full answer.',
+  3: 'HINT LEVEL 3 (POINTED EXPLANATION): Give a grounded explanation of the answer referencing exact lines for your last open question, then ask one question inviting the learner to restate or apply it in their own words.',
+};
+
 export function buildTutorContents({
   repo,
   treePaths,
@@ -75,6 +81,8 @@ export function buildTutorContents({
   currentFile,
   exploredPaths,
   history = [],
+  mode = 'chat',
+  hintLevel,
 }) {
   const contextBlock = buildTutorContextBlock({
     repo,
@@ -111,7 +119,17 @@ export function buildTutorContents({
     return { role, parts: [{ text }] };
   });
 
-  if (contents[0].role !== 'user') {
+  if (mode === 'hint') {
+    const directive = HINT_DIRECTIVES[hintLevel] || HINT_DIRECTIVES[1];
+    contents.push({
+      role: 'user',
+      parts: [
+        {
+          text: `[Hint Request]\n${contextBlock}\n\n${directive}\nSet evaluation.verdict to "not_an_answer".`,
+        },
+      ],
+    });
+  } else if (contents[0].role !== 'user') {
     contents.unshift({
       role: 'user',
       parts: [{ text: `${contextBlock}\n\nContinue the tutoring session.` }],
@@ -121,7 +139,7 @@ export function buildTutorContents({
     if (contents[lastIdx].role === 'user') {
       contents[lastIdx] = {
         role: 'user',
-        parts: [{ text: `[Updated workspace context]\n${contextBlock}\n\nLearner: ${contents[lastIdx].parts[0].text}` }],
+        parts: [{ text: `[Updated workspace context]\n${contextBlock}\n\nLearner: ${contents[lastIdx].parts[0].text}\n\nEvaluate the learner's answer against the code in view (set evaluation.verdict to correct, partial, incorrect, or not_an_answer), name any misconceptions kindly, explain why the code works that way, and ask exactly ONE next question.` }],
       };
     }
   }

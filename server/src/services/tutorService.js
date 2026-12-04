@@ -22,8 +22,20 @@ const TUTOR_RESPONSE_SCHEMA = {
       type: 'ARRAY',
       items: { type: 'STRING' },
     },
+    evaluation: {
+      type: 'OBJECT',
+      properties: {
+        verdict: { type: 'STRING' },
+        misconceptions: {
+          type: 'ARRAY',
+          items: { type: 'STRING' },
+        },
+        explanation: { type: 'STRING' },
+      },
+      required: ['verdict', 'misconceptions', 'explanation'],
+    },
   },
-  required: ['message', 'question', 'citations', 'concepts'],
+  required: ['message', 'question', 'citations', 'concepts', 'evaluation'],
 };
 
 const FALLBACK_QUESTION = 'What do you think this part of the code is responsible for?';
@@ -75,11 +87,26 @@ export function normalizeTutorReply(raw, { treePaths = [], currentFile = null } 
     )
   ).slice(0, 5);
 
-  return { message, question, citations, concepts };
+const VALID_VERDICTS = new Set(['correct', 'partial', 'incorrect', 'not_an_answer']);
+
+  const rawEval = raw?.evaluation;
+  const verdict = VALID_VERDICTS.has(rawEval?.verdict) ? rawEval.verdict : 'not_an_answer';
+  const misconceptions = Array.isArray(rawEval?.misconceptions)
+    ? rawEval.misconceptions.filter((m) => typeof m === 'string' && m.trim()).map((m) => m.trim())
+    : [];
+  const explanation = typeof rawEval?.explanation === 'string' ? rawEval.explanation.trim() : '';
+
+  return {
+    message,
+    question,
+    citations,
+    concepts,
+    evaluation: { verdict, misconceptions, explanation },
+  };
 }
 
 export async function generateTutorReply(
-  { repo, treePaths, readmeExcerpt, overviewFiles, currentFile, exploredPaths, history },
+  { repo, treePaths, readmeExcerpt, overviewFiles, currentFile, exploredPaths, history, mode = 'chat', hintLevel },
   { generateJson = generateJsonWithGemini } = {}
 ) {
   const contents = buildTutorContents({
@@ -90,6 +117,8 @@ export async function generateTutorReply(
     currentFile,
     exploredPaths,
     history,
+    mode,
+    hintLevel,
   });
 
   const raw = await generateJson({

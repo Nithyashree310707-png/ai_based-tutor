@@ -48,6 +48,9 @@ function App() {
 
   const [tutorMessages, setTutorMessages] = useState([]);
   const [tutorConcepts, setTutorConcepts] = useState([]);
+  const [hintLevel, setHintLevel] = useState(0);
+  const [hintsUsedCount, setHintsUsedCount] = useState(0);
+  const [verdictCounts, setVerdictCounts] = useState({ correct: 0, partial: 0, incorrect: 0 });
   const [isTutorLoading, setIsTutorLoading] = useState(false);
   const [tutorError, setTutorError] = useState('');
   const tutorAbortRef = useRef(null);
@@ -116,6 +119,9 @@ function App() {
       setIsGeneratingOverview(false);
       setTutorMessages([]);
       setTutorConcepts([]);
+      setHintLevel(0);
+      setHintsUsedCount(0);
+      setVerdictCounts({ correct: 0, partial: 0, incorrect: 0 });
       setTutorError('');
       setIsTutorLoading(false);
       setActiveTab(TABS.README);
@@ -227,7 +233,7 @@ function App() {
     }
   }
 
-  function buildTutorPayload(historyMessages) {
+  function buildTutorPayload(historyMessages, { mode = 'chat', nextHintLevel } = {}) {
     const treePaths = (repoData?.tree || [])
       .filter((entry) => entry.type === 'blob')
       .map((entry) => entry.path);
@@ -255,11 +261,12 @@ function App() {
           role: m.role,
           text: m.question ? `${m.text}\n\nQuestion: ${m.question}` : m.text,
         })),
-      mode: 'chat',
+      mode,
+      ...(mode === 'hint' ? { hintLevel: nextHintLevel } : {}),
     };
   }
 
-  async function requestTutorTurn(historyMessages) {
+  async function requestTutorTurn(historyMessages, { mode = 'chat', nextHintLevel } = {}) {
     if (!repoData?.repo) return;
     tutorAbortRef.current?.abort();
     const controller = new AbortController();
@@ -269,18 +276,34 @@ function App() {
     setTutorError('');
 
     try {
-      const reply = await sendTutorTurn(buildTutorPayload(historyMessages), controller.signal);
+      const reply = await sendTutorTurn(
+        buildTutorPayload(historyMessages, { mode, nextHintLevel }),
+        controller.signal
+      );
       setTutorMessages((prev) => [
         ...prev,
         {
           id: `tutor-${Date.now()}-${Math.random()}`,
           role: 'tutor',
+          kind: mode === 'hint' ? 'hint' : 'chat',
+          hintLevel: mode === 'hint' ? nextHintLevel : undefined,
           text: reply.message,
           question: reply.question,
           citations: reply.citations,
           concepts: reply.concepts,
+          evaluation: reply.evaluation,
         },
       ]);
+      if (mode === 'hint') {
+        setHintLevel(nextHintLevel);
+        setHintsUsedCount((c) => c + 1);
+      } else {
+        setHintLevel(0);
+        const v = reply.evaluation?.verdict;
+        if (v === 'correct' || v === 'partial' || v === 'incorrect') {
+          setVerdictCounts((prev) => ({ ...prev, [v]: prev[v] + 1 }));
+        }
+      }
       if (Array.isArray(reply.concepts) && reply.concepts.length > 0) {
         setTutorConcepts((prev) => Array.from(new Set([...prev, ...reply.concepts])));
       }
@@ -292,6 +315,11 @@ function App() {
         setIsTutorLoading(false);
       }
     }
+  }
+
+  function handleRequestHint() {
+    if (hintLevel >= 3 || isTutorLoading) return;
+    requestTutorTurn(tutorMessages, { mode: 'hint', nextHintLevel: hintLevel + 1 });
   }
 
   function handleStartTutorSession() {
@@ -527,8 +555,10 @@ function App() {
                         messages={tutorMessages}
                         isLoading={isTutorLoading}
                         error={tutorError}
+                        hintLevel={hintLevel}
                         onStartSession={handleStartTutorSession}
                         onSendMessage={handleSendTutorMessage}
+                        onRequestHint={handleRequestHint}
                         onRetry={handleRetryTutor}
                         onSelectCitation={handleSelectCitation}
                       />
@@ -543,8 +573,10 @@ function App() {
                   messages={tutorMessages}
                   isLoading={isTutorLoading}
                   error={tutorError}
+                  hintLevel={hintLevel}
                   onStartSession={handleStartTutorSession}
                   onSendMessage={handleSendTutorMessage}
+                  onRequestHint={handleRequestHint}
                   onRetry={handleRetryTutor}
                   onSelectCitation={handleSelectCitation}
                 />

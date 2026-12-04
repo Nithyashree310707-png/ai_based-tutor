@@ -6,8 +6,10 @@ function TutorPanel({
   messages,
   isLoading,
   error,
+  hintLevel = 0,
   onStartSession,
   onSendMessage,
+  onRequestHint,
   onRetry,
   onSelectCitation,
 }) {
@@ -107,6 +109,22 @@ function TutorPanel({
 
       {messages.length > 0 && (
         <form onSubmit={handleSubmit} className="border-t border-slate-800 p-3">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={onRequestHint}
+              disabled={isLoading || hintLevel >= 3}
+              className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-200 transition hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              {hintLevel === 0
+                ? 'Hint (1/3)'
+                : hintLevel === 1
+                ? 'Hint (2/3)'
+                : hintLevel === 2
+                ? 'Show explanation (3/3)'
+                : 'Explanation shown (3/3)'}
+            </button>
+          </div>
           <div className="flex items-end gap-2">
             <textarea
               rows={2}

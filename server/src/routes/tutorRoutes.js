@@ -35,6 +35,22 @@ export function createTutorRouter({ createTutorReply = generateTutorReply } = {}
         );
       }
 
+      if (mode !== 'chat' && mode !== 'hint') {
+        throw createHttpError(
+          400,
+          'INVALID_TUTOR_INPUT',
+          'mode must be "chat" or "hint".'
+        );
+      }
+
+      if (mode === 'hint' && ![1, 2, 3].includes(hintLevel)) {
+        throw createHttpError(
+          400,
+          'INVALID_TUTOR_INPUT',
+          'hintLevel must be 1, 2, or 3 when mode is "hint".'
+        );
+      }
+
       const reply = await createTutorReply({
         repo,
         treePaths,

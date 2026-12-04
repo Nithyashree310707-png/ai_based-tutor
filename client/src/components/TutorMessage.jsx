@@ -56,6 +56,21 @@ function SafeText({ text }) {
   );
 }
 
+const VERDICT_STYLES = {
+  correct: {
+    label: 'Correct',
+    className: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
+  },
+  partial: {
+    label: 'Partially right',
+    className: 'border-amber-500/40 bg-amber-500/15 text-amber-300',
+  },
+  incorrect: {
+    label: 'Needs another look',
+    className: 'border-rose-500/40 bg-rose-500/15 text-rose-300',
+  },
+};
+
 function TutorMessage({ item, onSelectCitation }) {
   if (item.kind === 'divider') {
     return (
@@ -68,6 +83,9 @@ function TutorMessage({ item, onSelectCitation }) {
   }
 
   const isUser = item.role === 'user';
+  const isHint = item.kind === 'hint';
+  const verdictStyle = item.evaluation?.verdict ? VERDICT_STYLES[item.evaluation.verdict] : null;
+  const misconceptions = item.evaluation?.misconceptions || [];
 
   return (
     <div className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
@@ -75,14 +93,35 @@ function TutorMessage({ item, onSelectCitation }) {
         className={`max-w-[92%] rounded-2xl px-3.5 py-2.5 ${
           isUser
             ? 'bg-indigo-600 text-white'
+            : isHint
+            ? 'border border-amber-500/30 bg-amber-500/10 text-amber-100'
             : 'border border-slate-800 bg-slate-950/80 text-slate-200'
         }`}
       >
-        <div className="mb-1 flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider opacity-75">
-          <span>{isUser ? 'You' : 'CodeSage Tutor'}</span>
+        <div className="mb-1 flex flex-wrap items-center gap-2 text-[10px] font-semibold uppercase tracking-wider opacity-85">
+          <span>
+            {isUser
+              ? 'You'
+              : isHint
+              ? `Hint (${item.hintLevel || 1}/3)`
+              : 'CodeSage Tutor'}
+          </span>
+          {!isUser && !isHint && verdictStyle && (
+            <span className={`rounded-full border px-2 py-0.5 text-[10px] normal-case ${verdictStyle.className}`}>
+              {verdictStyle.label}
+            </span>
+          )}
         </div>
 
         <SafeText text={item.text} />
+
+        {!isUser && misconceptions.length > 0 && (
+          <ul className="mt-2 list-disc space-y-0.5 pl-4 text-[11px] text-amber-200/90">
+            {misconceptions.map((m, idx) => (
+              <li key={idx}>{m}</li>
+            ))}
+          </ul>
+        )}
 
         {!isUser && item.question && (
           <div className="mt-2.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3 py-2 text-xs font-medium text-indigo-100">
