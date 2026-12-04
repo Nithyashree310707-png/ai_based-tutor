@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchRepoFile, importRepository } from './api/repoApi.js';
 import { generateProjectOverview } from './api/aiApi.js';
+import { fetchTutorSummary, formatFriendlyApiError, sendTutorTurn } from './api/tutorApi.js';
 import RepoImportForm from './components/RepoImportForm.jsx';
 import FileTree from './components/FileTree.jsx';
 import ReadmeViewer from './components/ReadmeViewer.jsx';
 import CodeViewer from './components/CodeViewer.jsx';
 import ProjectOverview from './components/ProjectOverview.jsx';
+import TutorPanel from './components/TutorPanel.jsx';
+import LearningSummary from './components/LearningSummary.jsx';
+
+const EXAMPLE_REPOS = [
+  'https://github.com/sindresorhus/is',
+  'https://github.com/expressjs/cors',
+  'https://github.com/pallets/click',
+];
 
 const STATUS = {
   LOADING: 'loading',
@@ -17,6 +26,7 @@ const TABS = {
   README: 'readme',
   OVERVIEW: 'overview',
   CODE: 'code',
+  TUTOR: 'tutor',
 };
 
 function App() {
@@ -38,6 +48,26 @@ function App() {
   const [isGeneratingOverview, setIsGeneratingOverview] = useState(false);
   const [overviewError, setOverviewError] = useState('');
   const overviewAbortRef = useRef(null);
+
+  const fileCacheRef = useRef(new Map());
+  const [exploredPaths, setExploredPaths] = useState([]);
+  const [highlightRange, setHighlightRange] = useState(null);
+
+  const [tutorMessages, setTutorMessages] = useState([]);
+  const [tutorConcepts, setTutorConcepts] = useState([]);
+  const [hintLevel, setHintLevel] = useState(0);
+  const [hintsUsedCount, setHintsUsedCount] = useState(0);
+  const [verdictCounts, setVerdictCounts] = useState({ correct: 0, partial: 0, incorrect: 0 });
+  const [isTutorLoading, setIsTutorLoading] = useState(false);
+  const [tutorError, setTutorError] = useState('');
+  const tutorAbortRef = useRef(null);
+
+  const [showSummary, setShowSummary] = useState(false);
+  const [summaryData, setSummaryData] = useState(null);
+  const [summaryMsgCount, setSummaryMsgCount] = useState(0);
+  const [isLoadingSummary, setIsLoadingSummary] = useState(false);
+  const [summaryError, setSummaryError] = useState('');
+  const summaryAbortRef = useRef(null);
 
   const checkBackendHealth = useCallback(async (signal) => {
     setConnectionState(STATUS.LOADING);
@@ -70,28 +100,52 @@ function App() {
       controller.abort();
       fileAbortRef.current?.abort();
       overviewAbortRef.current?.abort();
+      tutorAbortRef.current?.abort();
+      summaryAbortRef.current?.abort();
     };
   }, [checkBackendHealth]);
 
   async function handleImport(url) {
+    if (
+      tutorMessages.some((m) => m.role === 'user' || m.role === 'tutor') &&
+      !window.confirm('Importing a new repository will reset your current tutor session. Continue?')
+    ) {
+      return;
+    }
+
     fileAbortRef.current?.abort();
     overviewAbortRef.current?.abort();
+    tutorAbortRef.current?.abort();
     setIsImporting(true);
     setImportError('');
 
     try {
       const data = await importRepository(url);
+      fileCacheRef.current = new Map();
       setRepoData(data);
       setSelectedPath('');
       setFileData(null);
       setFileError('');
       setIsLoadingFile(false);
+      setHighlightRange(null);
+      setExploredPaths([]);
       setOverviewData(null);
       setOverviewError('');
       setIsGeneratingOverview(false);
+      setTutorMessages([]);
+      setTutorConcepts([]);
+      setHintLevel(0);
+      setHintsUsedCount(0);
+      setVerdictCounts({ correct: 0, partial: 0, incorrect: 0 });
+      setTutorError('');
+      setIsTutorLoading(false);
+      setShowSummary(false);
+      setSummaryData(null);
+      setSummaryMsgCount(0);
+      setSummaryError('');
       setActiveTab(TABS.README);
     } catch (err) {
-      setImportError(err.message || 'Could not import repository.');
+      setImportError(formatFriendlyApiError(err, 'Could not import repository.'));
     } finally {
       setIsImporting(false);
     }
@@ -131,8 +185,35 @@ function App() {
     }
   }
 
-  async function handleSelectFile(path) {
+  async function handleSelectFile(path, { switchToCode = true, range = null } = {}) {
     if (!repoData?.repo) {
+      return;
+    }
+
+    setSelectedPath(path);
+    setHighlightRange(range);
+    if (switchToCode) {
+      setActiveTab(TABS.CODE);
+    }
+
+    if (tutorMessages.length > 0 && path !== selectedPath) {
+      setTutorMessages((prev) => {
+        const last = prev[prev.length - 1];
+        if (last?.kind === 'divider' && last.filePath === path) {
+          return prev;
+        }
+        return [
+          ...prev,
+          { id: `div-${Date.now()}-${Math.random()}`, kind: 'divider', filePath: path },
+        ];
+      });
+    }
+
+    const cached = fileCacheRef.current.get(path);
+    if (cached) {
+      setFileData(cached);
+      setFileError('');
+      setIsLoadingFile(false);
       return;
     }
 
@@ -140,8 +221,6 @@ function App() {
     const controller = new AbortController();
     fileAbortRef.current = controller;
 
-    setSelectedPath(path);
-    setActiveTab(TABS.CODE);
     setIsLoadingFile(true);
     setFileError('');
 
@@ -155,7 +234,11 @@ function App() {
         },
         controller.signal
       );
+      fileCacheRef.current.set(path, file);
       setFileData(file);
+      if (!file.isBinary && !file.tooLarge) {
+        setExploredPaths((prev) => (prev.includes(path) ? prev : [...prev, path]));
+      }
     } catch (err) {
       if (err.name === 'AbortError') {
         return;
@@ -169,10 +252,214 @@ function App() {
     }
   }
 
+  function buildTutorPayload(historyMessages, { mode = 'chat', nextHintLevel } = {}) {
+    const treePaths = (repoData?.tree || [])
+      .filter((entry) => entry.type === 'blob')
+      .map((entry) => entry.path);
+    const activeFile =
+      fileData && !fileData.isBinary && !fileData.tooLarge
+        ? { path: fileData.path, content: fileData.content }
+        : undefined;
+
+    return {
+      repo: {
+        owner: repoData.repo.owner,
+        name: repoData.repo.name,
+        fullName: repoData.repo.fullName,
+        description: repoData.repo.description,
+        language: repoData.repo.language,
+      },
+      treePaths,
+      readmeExcerpt: repoData.readme?.content || '',
+      overviewFiles: overviewData?.importantFiles?.map((f) => ({ path: f.path, role: f.role })) || [],
+      currentFile: activeFile,
+      exploredPaths,
+      history: historyMessages
+        .filter((m) => m.role === 'user' || m.role === 'tutor')
+        .map((m) => ({
+          role: m.role,
+          text: m.question ? `${m.text}\n\nQuestion: ${m.question}` : m.text,
+        })),
+      mode,
+      ...(mode === 'hint' ? { hintLevel: nextHintLevel } : {}),
+    };
+  }
+
+  async function requestTutorTurn(historyMessages, { mode = 'chat', nextHintLevel } = {}) {
+    if (!repoData?.repo) return;
+    tutorAbortRef.current?.abort();
+    const controller = new AbortController();
+    tutorAbortRef.current = controller;
+
+    setIsTutorLoading(true);
+    setTutorError('');
+
+    try {
+      const reply = await sendTutorTurn(
+        buildTutorPayload(historyMessages, { mode, nextHintLevel }),
+        controller.signal
+      );
+      setTutorMessages((prev) => [
+        ...prev,
+        {
+          id: `tutor-${Date.now()}-${Math.random()}`,
+          role: 'tutor',
+          kind: mode === 'hint' ? 'hint' : 'chat',
+          hintLevel: mode === 'hint' ? nextHintLevel : undefined,
+          text: reply.message,
+          question: reply.question,
+          citations: reply.citations,
+          concepts: reply.concepts,
+          evaluation: reply.evaluation,
+        },
+      ]);
+      if (mode === 'hint') {
+        setHintLevel(nextHintLevel);
+        setHintsUsedCount((c) => c + 1);
+      } else {
+        setHintLevel(0);
+        const v = reply.evaluation?.verdict;
+        if (v === 'correct' || v === 'partial' || v === 'incorrect') {
+          setVerdictCounts((prev) => ({ ...prev, [v]: prev[v] + 1 }));
+        }
+      }
+      if (Array.isArray(reply.concepts) && reply.concepts.length > 0) {
+        setTutorConcepts((prev) => Array.from(new Set([...prev, ...reply.concepts])));
+      }
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      setTutorError(formatFriendlyApiError(err, 'Could not reach CodeSage tutor.'));
+    } finally {
+      if (!controller.signal.aborted) {
+        setIsTutorLoading(false);
+      }
+    }
+  }
+
+  function handleRequestHint() {
+    if (hintLevel >= 3 || isTutorLoading) return;
+    requestTutorTurn(tutorMessages, { mode: 'hint', nextHintLevel: hintLevel + 1 });
+  }
+
+  const learnerMessageCount = tutorMessages.filter((m) => m.role === 'user').length;
+
+  async function handleGenerateSummary({ force = false } = {}) {
+    if (!repoData?.repo || learnerMessageCount === 0) return;
+    setShowSummary(true);
+    if (!force && summaryData && summaryMsgCount === tutorMessages.length) {
+      return;
+    }
+
+    summaryAbortRef.current?.abort();
+    const controller = new AbortController();
+    summaryAbortRef.current = controller;
+    setIsLoadingSummary(true);
+    setSummaryError('');
+
+    try {
+      const treePaths = (repoData.tree || [])
+        .filter((e) => e.type === 'blob')
+        .map((e) => e.path);
+      const summary = await fetchTutorSummary(
+        {
+          repo: repoData.repo,
+          history: tutorMessages
+            .filter((m) => m.role === 'user' || m.role === 'tutor')
+            .map((m) => ({
+              role: m.role,
+              text: m.question ? `${m.text}\n\nQuestion: ${m.question}` : m.text,
+            })),
+          exploredPaths,
+          concepts: tutorConcepts,
+          hintsUsedCount,
+          verdictCounts,
+          treePaths,
+        },
+        controller.signal
+      );
+      setSummaryData(summary);
+      setSummaryMsgCount(tutorMessages.length);
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      setSummaryError(formatFriendlyApiError(err, 'Could not generate learning summary.'));
+    } finally {
+      if (!controller.signal.aborted) {
+        setIsLoadingSummary(false);
+      }
+    }
+  }
+
+  function handleEndSession() {
+    if (learnerMessageCount === 0) return;
+    if (!window.confirm('End this tutoring session and view your Learning Summary?')) return;
+    handleGenerateSummary();
+  }
+
+  function handleStartNewSession() {
+    setTutorMessages([]);
+    setTutorConcepts([]);
+    setHintLevel(0);
+    setHintsUsedCount(0);
+    setVerdictCounts({ correct: 0, partial: 0, incorrect: 0 });
+    setTutorError('');
+    setShowSummary(false);
+    setSummaryData(null);
+    setSummaryMsgCount(0);
+    setSummaryError('');
+  }
+
+  function handleStartTutorSession() {
+    requestTutorTurn([]);
+  }
+
+  function handleSendTutorMessage(text) {
+    const userMsg = {
+      id: `user-${Date.now()}-${Math.random()}`,
+      role: 'user',
+      text,
+    };
+    const nextHistory = [...tutorMessages, userMsg];
+    setTutorMessages(nextHistory);
+    requestTutorTurn(nextHistory);
+  }
+
+  function handleRetryTutor() {
+    requestTutorTurn(tutorMessages);
+  }
+
+  function handleSelectCitation(citation) {
+    handleSelectFile(citation.path, {
+      switchToCode: true,
+      range: citation.startLine
+        ? { startLine: citation.startLine, endLine: citation.endLine || citation.startLine }
+        : null,
+    });
+  }
+
+  function handleAskTutorAboutFile(path) {
+    setActiveTab(TABS.TUTOR);
+    if (tutorMessages.length === 0) {
+      requestTutorTurn([]);
+    } else if (path && path !== selectedPath) {
+      handleSelectFile(path, { switchToCode: false });
+    }
+  }
+
+  async function handleStartLearningFromOverview() {
+    const firstFile = overviewData?.importantFiles?.[0]?.path;
+    if (firstFile) {
+      await handleSelectFile(firstFile, { switchToCode: false });
+    }
+    setActiveTab(TABS.TUTOR);
+    if (tutorMessages.length === 0) {
+      requestTutorTurn([]);
+    }
+  }
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
       <header className="border-b border-slate-800 bg-slate-900/70">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 py-4">
+        <div className="mx-auto flex max-w-screen-2xl flex-wrap items-center justify-between gap-4 px-6 py-4">
           <div>
             <h1 className="text-xl font-bold tracking-tight text-white">CodeSage</h1>
             <p className="text-xs text-slate-400">
@@ -217,7 +504,7 @@ function App() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl space-y-6 px-6 py-6">
+      <main className="mx-auto max-w-screen-2xl space-y-6 px-6 py-6">
         <RepoImportForm
           onImport={handleImport}
           isLoading={isImporting}
@@ -259,7 +546,7 @@ function App() {
             </section>
 
             <div className="grid gap-6 lg:grid-cols-12">
-              <div className="lg:col-span-5">
+              <div className="lg:col-span-5 xl:col-span-3">
                 <FileTree
                   key={repoData.repo.fullName}
                   entries={repoData.tree}
@@ -269,9 +556,9 @@ function App() {
                 />
               </div>
 
-              <div className="lg:col-span-7">
+              <div className="lg:col-span-7 xl:col-span-5">
                 <section className="flex flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/80 shadow-lg">
-                  <div className="flex items-center gap-2 border-b border-slate-800 px-4 py-2.5">
+                  <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 px-4 py-2.5">
                     <button
                       type="button"
                       onClick={() => setActiveTab(TABS.README)}
@@ -305,10 +592,21 @@ function App() {
                     >
                       <span>Code Viewer</span>
                       {selectedPath && (
-                        <span className="max-w-[180px] truncate rounded bg-slate-950/60 px-1.5 py-0.5 font-mono text-[11px] font-normal text-indigo-200">
+                        <span className="max-w-[140px] truncate rounded bg-slate-950/60 px-1.5 py-0.5 font-mono text-[11px] font-normal text-indigo-200">
                           {selectedPath.split('/').pop()}
                         </span>
                       )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab(TABS.TUTOR)}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition xl:hidden ${
+                        activeTab === TABS.TUTOR
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      Tutor
                     </button>
                   </div>
 
@@ -321,6 +619,7 @@ function App() {
                       error={overviewError}
                       onGenerate={handleGenerateOverview}
                       onSelectFile={handleSelectFile}
+                      onStartTutor={handleStartLearningFromOverview}
                     />
                   )}
 
@@ -330,9 +629,75 @@ function App() {
                       isLoading={isLoadingFile}
                       error={fileError}
                       selectedPath={selectedPath}
+                      highlightRange={highlightRange}
+                      onAskTutor={handleAskTutorAboutFile}
                     />
                   )}
+
+                  {activeTab === TABS.TUTOR && (
+                    <div className="xl:hidden">
+                      {showSummary ? (
+                        <LearningSummary
+                          summary={summaryData}
+                          isLoading={isLoadingSummary}
+                          error={summaryError}
+                          stats={{ questionsAnswered: learnerMessageCount, hintsUsed: hintsUsedCount }}
+                          hasNewMessages={Boolean(summaryData && summaryMsgCount !== tutorMessages.length)}
+                          onSelectFile={(path) => handleSelectFile(path, { switchToCode: true })}
+                          onBackToSession={() => setShowSummary(false)}
+                          onStartNewSession={handleStartNewSession}
+                          onRegenerate={() => handleGenerateSummary({ force: true })}
+                        />
+                      ) : (
+                        <TutorPanel
+                          focusPath={selectedPath}
+                          messages={tutorMessages}
+                          isLoading={isTutorLoading}
+                          error={tutorError}
+                          hintLevel={hintLevel}
+                          canEndSession={learnerMessageCount > 0}
+                          onStartSession={handleStartTutorSession}
+                          onSendMessage={handleSendTutorMessage}
+                          onRequestHint={handleRequestHint}
+                          onRetry={handleRetryTutor}
+                          onSelectCitation={handleSelectCitation}
+                          onEndSession={handleEndSession}
+                        />
+                      )}
+                    </div>
+                  )}
                 </section>
+              </div>
+
+              <div className="hidden xl:col-span-4 xl:block">
+                {showSummary ? (
+                  <LearningSummary
+                    summary={summaryData}
+                    isLoading={isLoadingSummary}
+                    error={summaryError}
+                    stats={{ questionsAnswered: learnerMessageCount, hintsUsed: hintsUsedCount }}
+                    hasNewMessages={Boolean(summaryData && summaryMsgCount !== tutorMessages.length)}
+                    onSelectFile={(path) => handleSelectFile(path, { switchToCode: true })}
+                    onBackToSession={() => setShowSummary(false)}
+                    onStartNewSession={handleStartNewSession}
+                    onRegenerate={() => handleGenerateSummary({ force: true })}
+                  />
+                ) : (
+                  <TutorPanel
+                    focusPath={selectedPath}
+                    messages={tutorMessages}
+                    isLoading={isTutorLoading}
+                    error={tutorError}
+                    hintLevel={hintLevel}
+                    canEndSession={learnerMessageCount > 0}
+                    onStartSession={handleStartTutorSession}
+                    onSendMessage={handleSendTutorMessage}
+                    onRequestHint={handleRequestHint}
+                    onRetry={handleRetryTutor}
+                    onSelectCitation={handleSelectCitation}
+                    onEndSession={handleEndSession}
+                  />
+                )}
               </div>
             </div>
           </>
@@ -342,6 +707,19 @@ function App() {
             <p className="mt-1 text-sm text-slate-400">
               Enter a public GitHub URL above to browse its folder structure, README, and source code.
             </p>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              {EXAMPLE_REPOS.map((url) => (
+                <button
+                  key={url}
+                  type="button"
+                  onClick={() => handleImport(url)}
+                  disabled={isImporting}
+                  className="rounded-lg border border-slate-700 bg-slate-950/70 px-3 py-1.5 font-mono text-xs text-indigo-300 transition hover:border-indigo-500/60 hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {url.replace('https://github.com/', '')}
+                </button>
+              ))}
+            </div>
           </section>
         )}
       </main>

@@ -1,4 +1,4 @@
-function ProjectOverview({ overview, isLoading, error, onGenerate, onSelectFile }) {
+function ProjectOverview({ overview, isLoading, error, onGenerate, onSelectFile, onStartTutor }) {
   if (isLoading) {
     return (
       <div className="flex min-h-[320px] flex-col items-center justify-center gap-3 p-8 text-center">
@@ -60,13 +60,24 @@ function ProjectOverview({ overview, isLoading, error, onGenerate, onSelectFile 
           </h3>
           <p className="mt-1.5 text-sm leading-relaxed text-slate-200">{overview.summary}</p>
         </div>
-        <button
-          type="button"
-          onClick={onGenerate}
-          className="shrink-0 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800"
-        >
-          Regenerate
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          {onStartTutor && (
+            <button
+              type="button"
+              onClick={onStartTutor}
+              className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500"
+            >
+              Start learning with the tutor
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onGenerate}
+            className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800"
+          >
+            Regenerate
+          </button>
+        </div>
       </div>
 
       {overview.techStack.length > 0 && (
