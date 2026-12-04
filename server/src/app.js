@@ -1,16 +1,17 @@
 import express from 'express';
 import { createRepoRouter } from './routes/repoRoutes.js';
 import { createAiRouter } from './routes/aiRoutes.js';
+import { createTutorRouter } from './routes/tutorRoutes.js';
 
 /**
  * Creates and configures the Express application without starting the HTTP listener.
  * Separating app creation from server startup allows automated tests to bind to an
  * ephemeral port cleanly.
  */
-export function createApp({ importRepo, fetchFile, createOverview } = {}) {
+export function createApp({ importRepo, fetchFile, createOverview, createTutorReply, createTutorSummary } = {}) {
   const app = express();
 
-  app.use(express.json());
+  app.use(express.json({ limit: '2mb' }));
 
   // Basic health check endpoint used by the frontend proxy check and smoke tests.
   app.get('/api/health', (_req, res) => {
@@ -23,6 +24,7 @@ export function createApp({ importRepo, fetchFile, createOverview } = {}) {
 
   app.use('/api/repos', createRepoRouter({ importRepo, fetchFile }));
   app.use('/api/ai', createAiRouter({ createOverview }));
+  app.use('/api/tutor', createTutorRouter({ createTutorReply, createTutorSummary }));
 
   // Consistent JSON 404 handler for any unmatched route.
   app.use((req, res) => {

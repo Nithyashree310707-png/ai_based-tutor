@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatBytes } from '../utils/formatBytes.js';
 
-function CodeViewer({ file, isLoading, error, selectedPath }) {
+function CodeViewer({ file, isLoading, error, selectedPath, highlightRange, onAskTutor }) {
   const [copied, setCopied] = useState(false);
+  const highlightRef = useRef(null);
 
   const lines = useMemo(() => {
     if (!file || file.isBinary || file.tooLarge) {
@@ -14,6 +15,12 @@ function CodeViewer({ file, isLoading, error, selectedPath }) {
   useEffect(() => {
     setCopied(false);
   }, [file?.path]);
+
+  useEffect(() => {
+    if (highlightRange?.startLine && highlightRef.current) {
+      highlightRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [highlightRange, file?.path]);
 
   async function handleCopy() {
     if (!file?.content || !navigator.clipboard) {
@@ -91,6 +98,15 @@ function CodeViewer({ file, isLoading, error, selectedPath }) {
         <div className="flex items-center gap-3 text-xs text-slate-400">
           <span>{lines.length} lines</span>
           <span>{formatBytes(file.size)}</span>
+          {onAskTutor && (
+            <button
+              type="button"
+              onClick={() => onAskTutor(file.path)}
+              className="rounded-md border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-xs font-medium text-indigo-200 transition hover:bg-indigo-500/25"
+            >
+              Ask tutor
+            </button>
+          )}
           <button
             type="button"
             onClick={handleCopy}
@@ -104,14 +120,25 @@ function CodeViewer({ file, isLoading, error, selectedPath }) {
       <div className="max-h-[520px] overflow-auto bg-slate-950/70 py-3 font-mono text-xs leading-relaxed">
         <table className="w-full border-collapse">
           <tbody>
-            {lines.map((line, index) => (
-              <tr key={index} className="hover:bg-slate-900/70">
-                <td className="w-12 select-none pr-4 pl-4 text-right align-top text-slate-600">
-                  {index + 1}
-                </td>
-                <td className="whitespace-pre pr-4 text-slate-200">{line || ' '}</td>
-              </tr>
-            ))}
+            {lines.map((line, index) => {
+              const lineNum = index + 1;
+              const isHighlighted =
+                highlightRange?.startLine &&
+                lineNum >= highlightRange.startLine &&
+                lineNum <= (highlightRange.endLine || highlightRange.startLine);
+              return (
+                <tr
+                  key={index}
+                  ref={lineNum === highlightRange?.startLine ? highlightRef : null}
+                  className={isHighlighted ? 'bg-indigo-500/20' : 'hover:bg-slate-900/70'}
+                >
+                  <td className="w-12 select-none pr-4 pl-4 text-right align-top text-slate-600">
+                    {lineNum}
+                  </td>
+                  <td className="whitespace-pre pr-4 text-slate-200">{line || ' '}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

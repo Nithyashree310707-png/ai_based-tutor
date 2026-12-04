@@ -15,7 +15,10 @@ function stripMarkdownCodeFence(text) {
 export async function generateJsonWithGemini({
   systemInstruction,
   prompt,
+  contents,
   responseSchema,
+  temperature = 0.2,
+  thinkingBudget,
   apiKey = process.env.GEMINI_API_KEY,
   model = process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL,
   fetchFn = fetch,
@@ -31,13 +34,23 @@ export async function generateJsonWithGemini({
   const cleanModel = (typeof model === 'string' && model.trim()) || DEFAULT_GEMINI_MODEL;
   const url = `${GEMINI_API_BASE}/${encodeURIComponent(cleanModel)}:generateContent`;
 
+  const resolvedContents = Array.isArray(contents) && contents.length > 0
+    ? contents
+    : [{ role: 'user', parts: [{ text: prompt }] }];
+
+  const generationConfig = {
+    temperature,
+    responseMimeType: 'application/json',
+    ...(responseSchema ? { responseSchema } : {}),
+  };
+
+  if (Number.isInteger(thinkingBudget)) {
+    generationConfig.thinkingConfig = { thinkingBudget };
+  }
+
   const payload = {
-    contents: [{ role: 'user', parts: [{ text: prompt }] }],
-    generationConfig: {
-      temperature: 0.2,
-      responseMimeType: 'application/json',
-      ...(responseSchema ? { responseSchema } : {}),
-    },
+    contents: resolvedContents,
+    generationConfig,
   };
 
   if (systemInstruction) {
