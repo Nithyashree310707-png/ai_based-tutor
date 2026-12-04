@@ -146,3 +146,33 @@ export function buildTutorContents({
 
   return contents;
 }
+
+export const MAX_SUMMARY_HISTORY = 30;
+export const MAX_SUMMARY_MESSAGE_CHARS = 600;
+
+export const SUMMARY_SYSTEM_INSTRUCTION = `You are CodeSage summarizing a learner's Socratic tutoring session on a GitHub repository.
+Be concise, accurate, and encouraging.
+Only reference concepts, misconceptions, and files that actually appear in the provided transcript or exploredPaths list. Never invent files or concepts.`;
+
+export function buildSummaryPrompt({
+  repo,
+  history = [],
+  exploredPaths = [],
+  concepts = [],
+  hintsUsedCount = 0,
+  verdictCounts = {},
+}) {
+  const boundedHistory = history
+    .slice(-MAX_SUMMARY_HISTORY)
+    .map((m) => `${m.role === 'user' ? 'Learner' : 'Tutor'}: ${truncateText(String(m.text || ''), MAX_SUMMARY_MESSAGE_CHARS)}`)
+    .join('\n');
+
+  return [
+    `Repository: ${repo.fullName || `${repo.owner}/${repo.name}`}`,
+    `Explored files: ${exploredPaths.slice(0, 50).join(', ') || 'None'}`,
+    `Concepts touched: ${concepts.slice(0, 30).join(', ') || 'None'}`,
+    `Hints used: ${hintsUsedCount}`,
+    `Verdict counts: ${JSON.stringify(verdictCounts)}`,
+    `Session transcript:\n${boundedHistory}`,
+  ].join('\n\n');
+}

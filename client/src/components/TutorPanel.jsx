@@ -12,6 +12,8 @@ function TutorPanel({
   onRequestHint,
   onRetry,
   onSelectCitation,
+  onEndSession,
+  canEndSession = false,
 }) {
   const [input, setInput] = useState('');
   const listEndRef = useRef(null);
@@ -41,12 +43,24 @@ function TutorPanel({
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-semibold text-white">Socratic Tutor</h2>
         </div>
-        <span
-          title={focusPath || 'No file selected'}
-          className="max-w-[210px] truncate rounded-full border border-slate-700 bg-slate-950/80 px-2.5 py-0.5 font-mono text-[11px] text-indigo-300"
-        >
-          Tutor focus: {focusPath || 'none'}
-        </span>
+        <div className="flex items-center gap-2">
+          <span
+            title={focusPath || 'No file selected'}
+            className="max-w-[160px] truncate rounded-full border border-slate-700 bg-slate-950/80 px-2.5 py-0.5 font-mono text-[11px] text-indigo-300"
+          >
+            Focus: {focusPath || 'none'}
+          </span>
+          {onEndSession && (
+            <button
+              type="button"
+              onClick={onEndSession}
+              disabled={!canEndSession || isLoading}
+              className="rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              End session
+            </button>
+          )}
+        </div>
       </div>
 
       <div

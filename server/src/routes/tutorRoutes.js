@@ -1,8 +1,11 @@
 import { Router } from 'express';
 import { createHttpError } from '../utils/httpError.js';
-import { generateTutorReply } from '../services/tutorService.js';
+import { generateTutorReply, generateTutorSummary } from '../services/tutorService.js';
 
-export function createTutorRouter({ createTutorReply = generateTutorReply } = {}) {
+export function createTutorRouter({
+  createTutorReply = generateTutorReply,
+  createTutorSummary = generateTutorSummary,
+} = {}) {
   const router = Router();
 
   router.post('/', async (req, res, next) => {
@@ -66,6 +69,56 @@ export function createTutorRouter({ createTutorReply = generateTutorReply } = {}
       res.status(200).json({
         status: 'ok',
         reply,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/summary', async (req, res, next) => {
+    try {
+      const {
+        repo,
+        history = [],
+        exploredPaths = [],
+        concepts = [],
+        hintsUsedCount = 0,
+        verdictCounts = {},
+        treePaths = [],
+      } = req.body ?? {};
+
+      if (!repo?.owner || !repo?.name || !Array.isArray(history)) {
+        throw createHttpError(
+          400,
+          'INVALID_SUMMARY_INPUT',
+          'Repository metadata (owner, name) and history array are required.'
+        );
+      }
+
+      const hasLearnerActivity = history.some(
+        (m) => m?.role === 'user' && typeof m?.text === 'string' && m.text.trim().length > 0
+      );
+      if (!hasLearnerActivity) {
+        throw createHttpError(
+          400,
+          'NO_SESSION_ACTIVITY',
+          'Send at least one message to the tutor before generating a learning summary.'
+        );
+      }
+
+      const summary = await createTutorSummary({
+        repo,
+        history,
+        exploredPaths: Array.isArray(exploredPaths) ? exploredPaths : [],
+        concepts: Array.isArray(concepts) ? concepts : [],
+        hintsUsedCount: Number.isFinite(hintsUsedCount) ? hintsUsedCount : 0,
+        verdictCounts: verdictCounts && typeof verdictCounts === 'object' ? verdictCounts : {},
+        treePaths: Array.isArray(treePaths) ? treePaths : [],
+      });
+
+      res.status(200).json({
+        status: 'ok',
+        summary,
       });
     } catch (err) {
       next(err);

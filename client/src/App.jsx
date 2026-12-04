@@ -1,13 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchRepoFile, importRepository } from './api/repoApi.js';
 import { generateProjectOverview } from './api/aiApi.js';
-import { sendTutorTurn } from './api/tutorApi.js';
+import { fetchTutorSummary, formatFriendlyApiError, sendTutorTurn } from './api/tutorApi.js';
 import RepoImportForm from './components/RepoImportForm.jsx';
 import FileTree from './components/FileTree.jsx';
 import ReadmeViewer from './components/ReadmeViewer.jsx';
 import CodeViewer from './components/CodeViewer.jsx';
 import ProjectOverview from './components/ProjectOverview.jsx';
 import TutorPanel from './components/TutorPanel.jsx';
+import LearningSummary from './components/LearningSummary.jsx';
+
+const EXAMPLE_REPOS = [
+  'https://github.com/sindresorhus/is',
+  'https://github.com/expressjs/cors',
+  'https://github.com/pallets/click',
+];
 
 const STATUS = {
   LOADING: 'loading',
@@ -55,6 +62,13 @@ function App() {
   const [tutorError, setTutorError] = useState('');
   const tutorAbortRef = useRef(null);
 
+  const [showSummary, setShowSummary] = useState(false);
+  const [summaryData, setSummaryData] = useState(null);
+  const [summaryMsgCount, setSummaryMsgCount] = useState(0);
+  const [isLoadingSummary, setIsLoadingSummary] = useState(false);
+  const [summaryError, setSummaryError] = useState('');
+  const summaryAbortRef = useRef(null);
+
   const checkBackendHealth = useCallback(async (signal) => {
     setConnectionState(STATUS.LOADING);
     setHealthError('');
@@ -87,6 +101,7 @@ function App() {
       fileAbortRef.current?.abort();
       overviewAbortRef.current?.abort();
       tutorAbortRef.current?.abort();
+      summaryAbortRef.current?.abort();
     };
   }, [checkBackendHealth]);
 
@@ -124,9 +139,13 @@ function App() {
       setVerdictCounts({ correct: 0, partial: 0, incorrect: 0 });
       setTutorError('');
       setIsTutorLoading(false);
+      setShowSummary(false);
+      setSummaryData(null);
+      setSummaryMsgCount(0);
+      setSummaryError('');
       setActiveTab(TABS.README);
     } catch (err) {
-      setImportError(err.message || 'Could not import repository.');
+      setImportError(formatFriendlyApiError(err, 'Could not import repository.'));
     } finally {
       setIsImporting(false);
     }
@@ -309,7 +328,7 @@ function App() {
       }
     } catch (err) {
       if (err.name === 'AbortError') return;
-      setTutorError(err.message || 'Could not reach CodeSage tutor.');
+      setTutorError(formatFriendlyApiError(err, 'Could not reach CodeSage tutor.'));
     } finally {
       if (!controller.signal.aborted) {
         setIsTutorLoading(false);
@@ -320,6 +339,73 @@ function App() {
   function handleRequestHint() {
     if (hintLevel >= 3 || isTutorLoading) return;
     requestTutorTurn(tutorMessages, { mode: 'hint', nextHintLevel: hintLevel + 1 });
+  }
+
+  const learnerMessageCount = tutorMessages.filter((m) => m.role === 'user').length;
+
+  async function handleGenerateSummary({ force = false } = {}) {
+    if (!repoData?.repo || learnerMessageCount === 0) return;
+    setShowSummary(true);
+    if (!force && summaryData && summaryMsgCount === tutorMessages.length) {
+      return;
+    }
+
+    summaryAbortRef.current?.abort();
+    const controller = new AbortController();
+    summaryAbortRef.current = controller;
+    setIsLoadingSummary(true);
+    setSummaryError('');
+
+    try {
+      const treePaths = (repoData.tree || [])
+        .filter((e) => e.type === 'blob')
+        .map((e) => e.path);
+      const summary = await fetchTutorSummary(
+        {
+          repo: repoData.repo,
+          history: tutorMessages
+            .filter((m) => m.role === 'user' || m.role === 'tutor')
+            .map((m) => ({
+              role: m.role,
+              text: m.question ? `${m.text}\n\nQuestion: ${m.question}` : m.text,
+            })),
+          exploredPaths,
+          concepts: tutorConcepts,
+          hintsUsedCount,
+          verdictCounts,
+          treePaths,
+        },
+        controller.signal
+      );
+      setSummaryData(summary);
+      setSummaryMsgCount(tutorMessages.length);
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      setSummaryError(formatFriendlyApiError(err, 'Could not generate learning summary.'));
+    } finally {
+      if (!controller.signal.aborted) {
+        setIsLoadingSummary(false);
+      }
+    }
+  }
+
+  function handleEndSession() {
+    if (learnerMessageCount === 0) return;
+    if (!window.confirm('End this tutoring session and view your Learning Summary?')) return;
+    handleGenerateSummary();
+  }
+
+  function handleStartNewSession() {
+    setTutorMessages([]);
+    setTutorConcepts([]);
+    setHintLevel(0);
+    setHintsUsedCount(0);
+    setVerdictCounts({ correct: 0, partial: 0, incorrect: 0 });
+    setTutorError('');
+    setShowSummary(false);
+    setSummaryData(null);
+    setSummaryMsgCount(0);
+    setSummaryError('');
   }
 
   function handleStartTutorSession() {
@@ -550,36 +636,68 @@ function App() {
 
                   {activeTab === TABS.TUTOR && (
                     <div className="xl:hidden">
-                      <TutorPanel
-                        focusPath={selectedPath}
-                        messages={tutorMessages}
-                        isLoading={isTutorLoading}
-                        error={tutorError}
-                        hintLevel={hintLevel}
-                        onStartSession={handleStartTutorSession}
-                        onSendMessage={handleSendTutorMessage}
-                        onRequestHint={handleRequestHint}
-                        onRetry={handleRetryTutor}
-                        onSelectCitation={handleSelectCitation}
-                      />
+                      {showSummary ? (
+                        <LearningSummary
+                          summary={summaryData}
+                          isLoading={isLoadingSummary}
+                          error={summaryError}
+                          stats={{ questionsAnswered: learnerMessageCount, hintsUsed: hintsUsedCount }}
+                          hasNewMessages={Boolean(summaryData && summaryMsgCount !== tutorMessages.length)}
+                          onSelectFile={(path) => handleSelectFile(path, { switchToCode: true })}
+                          onBackToSession={() => setShowSummary(false)}
+                          onStartNewSession={handleStartNewSession}
+                          onRegenerate={() => handleGenerateSummary({ force: true })}
+                        />
+                      ) : (
+                        <TutorPanel
+                          focusPath={selectedPath}
+                          messages={tutorMessages}
+                          isLoading={isTutorLoading}
+                          error={tutorError}
+                          hintLevel={hintLevel}
+                          canEndSession={learnerMessageCount > 0}
+                          onStartSession={handleStartTutorSession}
+                          onSendMessage={handleSendTutorMessage}
+                          onRequestHint={handleRequestHint}
+                          onRetry={handleRetryTutor}
+                          onSelectCitation={handleSelectCitation}
+                          onEndSession={handleEndSession}
+                        />
+                      )}
                     </div>
                   )}
                 </section>
               </div>
 
               <div className="hidden xl:col-span-4 xl:block">
-                <TutorPanel
-                  focusPath={selectedPath}
-                  messages={tutorMessages}
-                  isLoading={isTutorLoading}
-                  error={tutorError}
-                  hintLevel={hintLevel}
-                  onStartSession={handleStartTutorSession}
-                  onSendMessage={handleSendTutorMessage}
-                  onRequestHint={handleRequestHint}
-                  onRetry={handleRetryTutor}
-                  onSelectCitation={handleSelectCitation}
-                />
+                {showSummary ? (
+                  <LearningSummary
+                    summary={summaryData}
+                    isLoading={isLoadingSummary}
+                    error={summaryError}
+                    stats={{ questionsAnswered: learnerMessageCount, hintsUsed: hintsUsedCount }}
+                    hasNewMessages={Boolean(summaryData && summaryMsgCount !== tutorMessages.length)}
+                    onSelectFile={(path) => handleSelectFile(path, { switchToCode: true })}
+                    onBackToSession={() => setShowSummary(false)}
+                    onStartNewSession={handleStartNewSession}
+                    onRegenerate={() => handleGenerateSummary({ force: true })}
+                  />
+                ) : (
+                  <TutorPanel
+                    focusPath={selectedPath}
+                    messages={tutorMessages}
+                    isLoading={isTutorLoading}
+                    error={tutorError}
+                    hintLevel={hintLevel}
+                    canEndSession={learnerMessageCount > 0}
+                    onStartSession={handleStartTutorSession}
+                    onSendMessage={handleSendTutorMessage}
+                    onRequestHint={handleRequestHint}
+                    onRetry={handleRetryTutor}
+                    onSelectCitation={handleSelectCitation}
+                    onEndSession={handleEndSession}
+                  />
+                )}
               </div>
             </div>
           </>
@@ -589,6 +707,19 @@ function App() {
             <p className="mt-1 text-sm text-slate-400">
               Enter a public GitHub URL above to browse its folder structure, README, and source code.
             </p>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              {EXAMPLE_REPOS.map((url) => (
+                <button
+                  key={url}
+                  type="button"
+                  onClick={() => handleImport(url)}
+                  disabled={isImporting}
+                  className="rounded-lg border border-slate-700 bg-slate-950/70 px-3 py-1.5 font-mono text-xs text-indigo-300 transition hover:border-indigo-500/60 hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {url.replace('https://github.com/', '')}
+                </button>
+              ))}
+            </div>
           </section>
         )}
       </main>

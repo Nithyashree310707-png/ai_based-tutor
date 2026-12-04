@@ -1,5 +1,10 @@
 import { generateJsonWithGemini } from './geminiService.js';
-import { buildTutorContents, TUTOR_SYSTEM_INSTRUCTION } from '../utils/tutorContext.js';
+import {
+  buildSummaryPrompt,
+  buildTutorContents,
+  SUMMARY_SYSTEM_INSTRUCTION,
+  TUTOR_SYSTEM_INSTRUCTION,
+} from '../utils/tutorContext.js';
 
 const TUTOR_RESPONSE_SCHEMA = {
   type: 'OBJECT',
@@ -130,4 +135,112 @@ export async function generateTutorReply(
   });
 
   return normalizeTutorReply(raw, { treePaths, currentFile });
+}
+
+const SUMMARY_RESPONSE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    overview: { type: 'STRING' },
+    conceptsCovered: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          concept: { type: 'STRING' },
+          note: { type: 'STRING' },
+        },
+        required: ['concept', 'note'],
+      },
+    },
+    misconceptionsAddressed: {
+      type: 'ARRAY',
+      items: { type: 'STRING' },
+    },
+    nextSteps: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          suggestion: { type: 'STRING' },
+          path: { type: 'STRING' },
+        },
+        required: ['suggestion'],
+      },
+    },
+  },
+  required: ['overview', 'conceptsCovered', 'misconceptionsAddressed', 'nextSteps'],
+};
+
+export function normalizeTutorSummary(raw, { exploredPaths = [], treePaths = [] } = {}) {
+  const validTree = new Set(treePaths);
+  const filesInspected = Array.from(
+    new Set(
+      (Array.isArray(exploredPaths) ? exploredPaths : [])
+        .filter((p) => typeof p === 'string' && p.trim())
+        .map((p) => p.trim())
+    )
+  ).slice(0, 50);
+
+  const overview = typeof raw?.overview === 'string' && raw.overview.trim()
+    ? raw.overview.trim()
+    : 'You explored this repository through guided Socratic questions.';
+
+  const conceptsCovered = Array.isArray(raw?.conceptsCovered)
+    ? raw.conceptsCovered
+        .filter((c) => c && typeof c.concept === 'string' && c.concept.trim())
+        .map((c) => ({
+          concept: c.concept.trim(),
+          note: typeof c.note === 'string' ? c.note.trim() : '',
+        }))
+    : [];
+
+  const misconceptionsAddressed = Array.isArray(raw?.misconceptionsAddressed)
+    ? raw.misconceptionsAddressed
+        .filter((m) => typeof m === 'string' && m.trim())
+        .map((m) => m.trim())
+    : [];
+
+  const nextSteps = Array.isArray(raw?.nextSteps)
+    ? raw.nextSteps
+        .filter((s) => s && typeof s.suggestion === 'string' && s.suggestion.trim())
+        .map((s) => {
+          const item = { suggestion: s.suggestion.trim() };
+          if (typeof s.path === 'string' && validTree.has(s.path.trim())) {
+            item.path = s.path.trim();
+          }
+          return item;
+        })
+    : [];
+
+  return {
+    overview,
+    filesInspected,
+    conceptsCovered,
+    misconceptionsAddressed,
+    nextSteps,
+  };
+}
+
+export async function generateTutorSummary(
+  { repo, history, exploredPaths, concepts, hintsUsedCount, verdictCounts, treePaths },
+  { generateJson = generateJsonWithGemini } = {}
+) {
+  const prompt = buildSummaryPrompt({
+    repo,
+    history,
+    exploredPaths,
+    concepts,
+    hintsUsedCount,
+    verdictCounts,
+  });
+
+  const raw = await generateJson({
+    systemInstruction: SUMMARY_SYSTEM_INSTRUCTION,
+    prompt,
+    responseSchema: SUMMARY_RESPONSE_SCHEMA,
+    temperature: 0.2,
+    thinkingBudget: 0,
+  });
+
+  return normalizeTutorSummary(raw, { exploredPaths, treePaths });
 }

@@ -176,3 +176,68 @@ test('normalizeTutorReply normalizes bad/missing evaluation verdict to not_an_an
   assert.deepEqual(normalized.evaluation.misconceptions, ['bad assumption']);
   assert.equal(normalized.evaluation.explanation, 'Because X');
 });
+
+test('POST /api/tutor/summary rejects empty learner activity with 400 NO_SESSION_ACTIVITY without calling Gemini', async () => {
+  let called = false;
+  const app = createApp({
+    createTutorSummary: async () => {
+      called = true;
+      return {};
+    },
+  });
+  await withServer(app, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/tutor/summary`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        repo: { owner: 'octo', name: 'demo' },
+        history: [{ role: 'tutor', text: 'Welcome! What does line 1 do?' }],
+      }),
+    });
+    assert.equal(res.status, 400);
+    const body = await res.json();
+    assert.equal(body.code, 'NO_SESSION_ACTIVITY');
+    assert.equal(called, false);
+  });
+});
+
+test('POST /api/tutor/summary returns grounded filesInspected and drops hallucinated nextSteps paths', async () => {
+  const app = createApp({
+    createTutorSummary: async (input) => {
+      const { normalizeTutorSummary } = await import('../src/services/tutorService.js');
+      return normalizeTutorSummary(
+        {
+          overview: 'You reviewed the entry point.',
+          conceptsCovered: [{ concept: 'routing', note: 'Explored Express router' }],
+          misconceptionsAddressed: [],
+          nextSteps: [
+            { suggestion: 'Read routes', path: 'src/routes.js' },
+            { suggestion: 'Read fake', path: 'src/nonexistent.js' },
+          ],
+        },
+        { exploredPaths: input.exploredPaths, treePaths: input.treePaths }
+      );
+    },
+  });
+
+  await withServer(app, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/tutor/summary`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        repo: { owner: 'octo', name: 'demo' },
+        history: [
+          { role: 'tutor', text: 'What does index.js do?' },
+          { role: 'user', text: 'It starts the server.' },
+        ],
+        exploredPaths: ['src/index.js'],
+        treePaths: ['src/index.js', 'src/routes.js'],
+      }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual(body.summary.filesInspected, ['src/index.js']);
+    assert.equal(body.summary.nextSteps[0].path, 'src/routes.js');
+    assert.equal(body.summary.nextSteps[1].path, undefined);
+  });
+});
