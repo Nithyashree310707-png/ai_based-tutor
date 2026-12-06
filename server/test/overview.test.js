@@ -117,6 +117,35 @@ describe('generateJsonWithGemini', () => {
       { status: 429, code: 'GEMINI_RATE_LIMIT' }
     );
   });
+
+  it('omits thinkingConfig for gemini-3.5-flash-lite and includes it for gemini-2.5-*', async () => {
+    const capturedBodies = [];
+    const fakeFetch = async (_url, init) => {
+      capturedBodies.push(JSON.parse(init.body));
+      return jsonResponse(200, {
+        candidates: [{ content: { parts: [{ thought: true, text: 'hidden' }, { text: '{"ok":true}' }] } }],
+      });
+    };
+
+    const resDefault = await generateJsonWithGemini({
+      prompt: 'Ping',
+      apiKey: 'test-key',
+      thinkingBudget: 0,
+      model: 'gemini-3.5-flash-lite',
+      fetchFn: fakeFetch,
+    });
+    assert.deepEqual(resDefault, { ok: true });
+    assert.equal(capturedBodies[0].generationConfig.thinkingConfig, undefined);
+
+    await generateJsonWithGemini({
+      prompt: 'Ping',
+      apiKey: 'test-key',
+      thinkingBudget: 0,
+      model: 'gemini-2.5-flash',
+      fetchFn: fakeFetch,
+    });
+    assert.deepEqual(capturedBodies[1].generationConfig.thinkingConfig, { thinkingBudget: 0 });
+  });
 });
 
 describe('generateRepoOverview', () => {
