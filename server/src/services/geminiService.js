@@ -1,7 +1,7 @@
 import { createHttpError } from '../utils/httpError.js';
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 function stripMarkdownCodeFence(text) {
   const trimmed = text.trim();
@@ -44,7 +44,8 @@ export async function generateJsonWithGemini({
     ...(responseSchema ? { responseSchema } : {}),
   };
 
-  if (Number.isInteger(thinkingBudget)) {
+  // Only Gemini 2.5 models accept numeric thinkingBudget=0; newer Gemini 3.5+ models reject it.
+  if (Number.isInteger(thinkingBudget) && /^gemini-2\.5-/i.test(cleanModel)) {
     generationConfig.thinkingConfig = { thinkingBudget };
   }
 
@@ -110,7 +111,10 @@ export async function generateJsonWithGemini({
   const data = await response.json();
   const parts = data?.candidates?.[0]?.content?.parts;
   const rawText = Array.isArray(parts)
-    ? parts.map((part) => part?.text || '').join('')
+    ? parts
+        .filter((part) => !part?.thought)
+        .map((part) => part?.text || '')
+        .join('')
     : '';
 
   if (!rawText.trim()) {
